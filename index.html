@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>WarrantyWise – Smart Product Warranty &amp; Service Tracker</title>
+  <meta name="description" content="Store bills, track warranty expiry, get service reminders, and manage repairs and claims in one place." />
+  <link rel="stylesheet" href="css/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo" aria-hidden="true">🛡️</span>
+      <div>
+        <h1>WarrantyWise</h1>
+        <p>Smart Product Warranty &amp; Service Tracker</p>
+      </div>
+    </div>
+    <nav class="nav" aria-label="Main">
+      <button data-action="nav" data-view="dashboard">🏠 Dashboard</button>
+      <button data-action="nav" data-view="products">📦 Products</button>
+      <button data-action="nav" data-view="analytics">📊 Analytics</button>
+      <button data-action="nav" data-view="report">🖨️ Report</button>
+      <button data-action="nav" data-view="settings">⚙️ Settings</button>
+      <button class="add" data-action="nav" data-view="add">+ Add Product</button>
+      <button data-action="toggle-theme" id="theme-btn" aria-label="Toggle dark mode" title="Toggle dark mode">🌙</button>
+    </nav>
+  </header>
+
+  <main id="view" class="container" aria-live="polite"></main>
+
+  <div id="toast" class="toast" role="status"></div>
+  <input type="file" id="restore-file" accept="application/json,.json" hidden />
+
+  <footer class="footer">WarrantyWise · your data stays in your browser</footer>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
