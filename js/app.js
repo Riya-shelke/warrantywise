@@ -1,12 +1,15 @@
 import * as L from './logic.js';
-import { loadProducts, saveProducts, getTheme, setTheme, getLastNotified, setLastNotified, loadSettings, saveSettings } from './storage.js';
+import * as C from './cloud.js';
+import { getTheme, setTheme, getLastNotified, setLastNotified, loadSettings, saveSettings } from './storage.js';
 
 const e = L.escapeHtml;
 const $ = (sel, root = document) => root.querySelector(sel);
 const today = () => L.todayISO();
 
 const state = {
-  products: loadProducts(),
+  products: [],
+  loaded: false,
+  authMode: 'login',
   settings: L.normalizeSettings(loadSettings()),
   view: 'dashboard',
   selectedId: null,
@@ -24,8 +27,96 @@ const cfg = () => state.settings;
 
 // ---------- helpers ----------
 
+let syncedIds = new Set();
+let syncQueue = Promise.resolve();
+
+// Saves go to the database one after another, so a slow request cannot overwrite a newer one.
 function persist() {
-  if (!saveProducts(state.products)) toast('Could not save: browser storage is full. Try a smaller bill image.');
+  const snapshot = state.products;
+  const userId = C.currentUser()?.id;
+  syncQueue = syncQueue.then(async () => {
+    if (!userId || C.currentUser()?.id !== userId) return;
+    const ids = new Set(snapshot.map((p) => p.id));
+    await C.pushProducts(snapshot, [...syncedIds].filter((id) => !ids.has(id)));
+    syncedIds = ids;
+  }).catch((err) => toast('Not saved to database: ' + err.message));
+}
+
+// ---------- accounts ----------
+
+function viewAuth() {
+  if (!C.isConfigured()) {
+    return '<div class="card empty"><h2>Setup needed</h2><p>Add your Supabase URL and key in js/config.js (see SETUP.md).</p></div>';
+  }
+  const reg = state.authMode === 'register';
+  return `
+    <form id="auth-form" class="card auth" novalidate>
+      <h2>${reg ? 'Create account' : 'Log in'}</h2>
+      ${reg ? field('Your name', 'name', 'text', '', 'maxlength="60" autocomplete="name"') : ''}
+      ${field('Email (username)', 'email', 'email', '', 'autocomplete="username"')}
+      ${field('Password', 'password', 'password', '', `autocomplete="${reg ? 'new-password' : 'current-password'}"`)}
+      <div class="err" data-err="auth"></div>
+      <div class="actions"><button class="btn" type="submit">${reg ? 'Register' : 'Log in'}</button>
+        <button class="btn secondary" type="button" data-action="auth-mode">${reg ? 'I already have an account' : 'Create an account'}</button></div>
+    </form>`;
+}
+
+async function loadFromCloud() {
+  state.loaded = false;
+  state.products = [];
+  render();
+  try {
+    state.products = await C.fetchProducts();
+    syncedIds = new Set(state.products.map((p) => p.id));
+    state.loaded = true;
+    setView('dashboard');
+    maybeNotify();
+  } catch (err) {
+    $('#view').innerHTML = `<div class="card empty"><p>Could not load your data: ${e(err.message)}</p>
+      <div class="actions" style="justify-content:center"><button class="btn" data-action="retry">Try again</button>
+      <button class="btn secondary" data-action="logout">Log out</button></div></div>`;
+  }
+}
+
+async function submitAuth(form) {
+  const fd = Object.fromEntries(new FormData(form));
+  const email = (fd.email || '').trim();
+  const reg = state.authMode === 'register';
+  const errors = {};
+  if (reg && !(fd.name || '').trim()) errors.name = 'Enter your name.';
+  if (!L.isValidEmail(email)) errors.email = 'Enter a valid email address.';
+  if ((fd.password || '').length < 6) errors.password = 'Password must be at least 6 characters.';
+  showErrors(form, errors);
+  if (Object.keys(errors).length) return;
+  const button = form.querySelector('[type="submit"]');
+  button.disabled = true;
+  try {
+    if (reg) await C.signUp(fd.name.trim(), email, fd.password);
+    else await C.logIn(email, fd.password);
+    await loadFromCloud();
+  } catch (err) {
+    showErrors(form, { auth: err.message });
+    button.disabled = false;
+  }
+}
+
+// ---------- email reminder ----------
+
+async function emailReminders() {
+  const user = C.currentUser();
+  if (!C.emailConfigured()) return toast('Email is not set up yet. See SETUP.md.');
+  const events = L.upcomingEvents(state.products, today(), 90);
+  if (!events.length) return toast('Nothing is due in the next 90 days.');
+  try {
+    await C.sendEmail({
+      to_email: user.email,
+      to_name: user.name,
+      message: events.map((ev) => `${ev.type === 'warranty' ? 'Warranty ends' : 'Service due'}: ${ev.productName} on ${ev.date} (${L.describeDays(ev.days)})`).join('\n'),
+    });
+    toast('Reminder emailed to ' + user.email);
+  } catch (err) {
+    toast('Email failed: ' + err.message);
+  }
 }
 
 let toastTimer;
@@ -113,6 +204,7 @@ function viewDashboard() {
         <button class="btn secondary small" data-action="backup">💾 Backup</button>
         <button class="btn secondary small" data-action="restore">📂 Restore</button>
         <button class="btn secondary small" data-action="notify">🔔 Enable alerts</button>
+        <button class="btn secondary small" data-action="email">✉️ Email me reminders</button>
       </div>`;
 
   if (state.products.length === 0) {
@@ -506,7 +598,7 @@ function viewSettings() {
           <div class="actions"><button class="btn secondary small" data-action="backup">💾 Backup</button>
             <button class="btn secondary small" data-action="restore">📂 Restore</button>
             <button class="btn secondary small" data-action="export-ics">📅 Export .ics</button></div>
-          <p class="small muted" style="margin-bottom:0">Everything is stored only in this browser.</p></div>
+          <p class="small muted" style="margin-bottom:0">Logged in as ${e(C.currentUser()?.email)}. Your data is saved in your account.</p></div>
       </div>
     </div>`;
 }
@@ -515,6 +607,10 @@ function viewSettings() {
 
 function render() {
   const main = $('#view');
+  const user = C.currentUser();
+  $('.nav').classList.toggle('signed-out', !user);
+  if (!user) { main.innerHTML = viewAuth(); return; }
+  if (!state.loaded) { main.innerHTML = '<div class="card empty">Loading your products…</div>'; return; }
   const views = { dashboard: viewDashboard, products: viewProducts, add: viewForm, detail: viewDetail, analytics: viewAnalytics, report: viewReport, settings: viewSettings };
   main.innerHTML = (views[state.view] || viewDashboard)();
   main.style.animation = 'none';
@@ -637,6 +733,10 @@ document.addEventListener('click', (ev) => {
   if (!el) return;
   const { action, id, view, tab, status } = el.dataset;
   switch (action) {
+    case 'auth-mode': state.authMode = state.authMode === 'login' ? 'register' : 'login'; return render();
+    case 'logout': C.logOut(); state.products = []; state.loaded = false; state.authMode = 'login'; syncedIds = new Set(); return render();
+    case 'retry': return loadFromCloud();
+    case 'email': return emailReminders();
     case 'nav': return setView(view);
     case 'open': return setView('detail', id);
     case 'tab': state.tab = tab; return render();
@@ -686,6 +786,7 @@ document.addEventListener('click', (ev) => {
 document.addEventListener('submit', (ev) => {
   ev.preventDefault();
   const form = ev.target;
+  if (form.id === 'auth-form') return submitAuth(form);
   if (form.id === 'product-form') return submitProduct(form);
   if (form.id === 'settings-form') return submitSettings(form);
   if (form.id === 'repair-form') {
@@ -792,5 +893,5 @@ function maybeNotify() {
 // ---------- start ----------
 
 applyTheme(getTheme());
-render();
-maybeNotify();
+if (C.currentUser() && C.isConfigured()) loadFromCloud();
+else render();

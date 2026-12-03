@@ -246,3 +246,6 @@ table.report th { font-size: 0.72rem; text-transform: uppercase; letter-spacing:
   .print-only { display: block; }
   .badge { border: 1px solid #999; background: #fff !important; color: #000 !important; }
 }
+
+.auth { max-width: 420px; margin: 30px auto; }
+.nav.signed-out button:not(#theme-btn) { display: none; }
